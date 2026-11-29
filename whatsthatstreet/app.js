@@ -251,8 +251,14 @@
     }
     if (mode === 'origin' || mode === 'originmap') {
       if (!origins) return [];
-      if (!originPoolCache) originPoolCache = base.filter((s) => origins[s.label]);
-      return originPoolCache;
+      if (!originPoolCache) {
+        originPoolCache = {
+          // "mit Straßenname" zeigt nur Beschreibungen, braucht also mindestens eine
+          origin: base.filter((s) => origins[s.label] && origins[s.label].some((n) => n.d)),
+          originmap: base.filter((s) => origins[s.label]),
+        };
+      }
+      return originPoolCache[mode];
     }
     return base;
   }
@@ -952,6 +958,7 @@
       if (!s) continue;
       const d = Math.hypot(s.center[0] - street.center[0], (s.center[1] - street.center[1]) * scale);
       for (const n of arr) {
+        if (uniqueDesc && !n.d) continue; // ohne Beschreibung gäbe es nur den Namen als Option
         if (n.k === target.k && !seen.has(n.q)) cands.push({ n, d, sameGender: target.k !== 'p' || n.g === target.g });
       }
     }
@@ -983,12 +990,13 @@
   //  map:  die Straße ist nur markiert, die Optionen zeigen Name und Beschreibung
   function startOrigin(street) {
     const list = origins[street.label];
+    const named = state.originKind === 'name';
     state.originAnswers = list;
-    state.originTarget = list[Math.floor(Math.random() * list.length)];
+    const askable = named ? list.filter((n) => n.d) : list; // "mit Straßenname": nur mit Beschreibung abfragen
+    state.originTarget = askable[Math.floor(Math.random() * askable.length)];
     setKindToggle('origin');
     els.kindToggle.hidden = false;
     els.eyebrow.textContent = 'Namensherkunft';
-    const named = state.originKind === 'name';
     els.prompt.textContent = named ? `Wonach ist die ${street.label} benannt?` : 'Wonach ist die markierte Straße benannt?';
     drawStreet(street, ACCENT);
 
