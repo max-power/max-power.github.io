@@ -72,6 +72,28 @@
     return m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(m / 10) * 10} m`;
   }
 
+  // Straße mit passendem Artikel für Sätze: "der Zaunkönigweg", "die Torstraße", "das Spreeufer".
+  // Das Geschlecht folgt aus dem Wortende. Bei Namen mit Präposition ("Am Großen Wannsee") oder
+  // unbekanntem Ende steht kein Artikel, damit nichts Falsches dasteht. `accusative`: "den" statt "der".
+  const ART_FEM = /(stra(ß|ss)e|allee|gasse|chaussee|promenade|brücke|zeile|aue|bahn|trift|kehre|passage|siedlung|höhe|wiese|insel|lände|reihe|terrasse|furt|ecke|lichtung|schneise|treppe|stiege|kolonie)$/;
+  const ART_MASC = /(weg|platz|damm|ring|steig|stieg|steg|pfad|markt|park|hof|graben|berg|anger|bogen|winkel|gang|sprung|plan|korso|zug|kamp|wall|hafen|kai|deich|grund|rain|weiher|see|teich|bruch|busch|forst|wald|garten|hang|sand|stern|zirkel|übergang|kanal|pfuhl|zipfel|ort|stieg|tunnel)$/;
+  const ART_NEUT = /(ufer|tor|feld|eck|dreieck|viertel|tal|dorf|karree|rondell|moor|luch|fließ)$/;
+  const PREPOSITIONS = new Set(['am', 'an', 'auf', 'aus', 'bei', 'beim', 'im', 'in', 'ins', 'unter', 'vor', 'hinter', 'zum', 'zur', 'zu', 'über', 'um', 'nach', 'von', 'vom', 'hinterm', 'unterm', 'vorm']);
+  const CONNECTORS = new Set(['der', 'des', 'den', 'dem', 'von', 'vom', 'am', 'an', 'im', 'in', 'zum', 'zur', 'zu', 'bei', 'auf', 'unter', 'über', 'vor', 'hinter', 'und', 'zwischen']);
+
+  function withArticle(street, accusative = false) {
+    const words = street.name.split(/\s+/);
+    if (PREPOSITIONS.has(words[0].toLowerCase())) return street.label;
+    // "Platz der Republik", "Weg am Tegeler Fließ": das Geschlecht bestimmt das Wort vor dem Verbindungswort
+    const cut = words.findIndex((w, i) => i > 0 && CONNECTORS.has(w.toLowerCase()));
+    const head = words[cut > 0 ? cut - 1 : words.length - 1].toLowerCase().split('-').pop();
+    let art = null;
+    if (ART_FEM.test(head)) art = 'die';
+    else if (ART_MASC.test(head)) art = accusative ? 'den' : 'der';
+    else if (ART_NEUT.test(head)) art = 'das';
+    return art ? `${art} ${street.label}` : street.label;
+  }
+
   // ---------- Daten laden ----------
   els.prompt.textContent = 'Lade Straßen …';
   let STREETS;
@@ -634,7 +656,7 @@
       } else {
         msg = `Daneben, ${fmtDist(metres)} entfernt.`;
         const other = nearestStreet(e.containerPoint, e.latlng, street);
-        if (other) msg += ` Dort liegt die ${other.label}.`;
+        if (other) msg += ` Dort liegt ${withArticle(other)}.`;
       }
       setFeedback(msg, 'bad');
     }
@@ -654,10 +676,10 @@
     const list = answers();
     if (state.mode === 'cross') {
       return list.length === 1
-        ? `Leider nein, dort kreuzt die ${list[0].label}.`
+        ? `Leider nein, dort kreuzt ${withArticle(list[0], true)}.`
         : `Leider nein, dort kreuzen: ${list.slice(0, 3).map((o) => o.label).join(', ')}.`;
     }
-    return `Leider nein, das ist die ${list[0].label}.`;
+    return `Leider nein, das ist ${withArticle(list[0])}.`;
   }
 
   function shuffled(arr) {
@@ -794,7 +816,7 @@
     setKindToggle('cross');
     els.kindToggle.hidden = false;
     els.eyebrow.textContent = 'Kreuzung';
-    els.prompt.textContent = `Welche Straße kreuzt die ${street.label} an der Markierung?`;
+    els.prompt.textContent = `Welche Straße kreuzt ${withArticle(street, true)} an der Markierung?`;
     els.inputToggle.hidden = false;
     drawStreet(street, ACCENT);
     drawNodeMarker(node.latlng);
@@ -1057,7 +1079,7 @@
     setKindToggle('origin');
     els.kindToggle.hidden = false;
     els.eyebrow.textContent = 'Namensherkunft';
-    els.prompt.textContent = named ? `Wonach ist die ${street.label} benannt?` : 'Wonach ist die markierte Straße benannt?';
+    els.prompt.textContent = named ? `Wonach ist ${withArticle(street)} benannt?` : 'Wonach ist die markierte Straße benannt?';
     drawStreet(street, ACCENT);
 
     const options = [state.originTarget, ...namesakeDistractors(street, list, 3, named)];
@@ -1203,9 +1225,9 @@
 
     const names = answers.slice(0, 2).map((n) => shownName(n)).join(' und ');
     if (state.originKind === 'map') {
-      setFeedback(ok ? `Richtig! Das ist die ${street.label}.` : `Leider nein, das ist die ${street.label}, benannt nach ${names}.`, ok ? 'good' : 'bad');
+      setFeedback(ok ? `Richtig! Das ist ${withArticle(street)}.` : `Leider nein, das ist ${withArticle(street)}, benannt nach ${names}.`, ok ? 'good' : 'bad');
     } else {
-      setFeedback(ok ? 'Richtig!' : `Leider nein, die ${street.label} ist nach ${names} benannt.`, ok ? 'good' : 'bad');
+      setFeedback(ok ? 'Richtig!' : `Leider nein, ${withArticle(street)} ist nach ${names} benannt.`, ok ? 'good' : 'bad');
     }
     renderFact(answers);
     record(street, ok);
@@ -1356,7 +1378,7 @@
   });
 
   // Nur zum Testen: mit ?debug in der URL sind Karte und Zustand von außen erreichbar
-  if (new URLSearchParams(location.search).has('debug')) window.__wts = { map, state, STREETS, crossNodes, loadCrossings, loadOrigins, getOrigins: () => origins };
+  if (new URLSearchParams(location.search).has('debug')) window.__wts = { map, state, STREETS, withArticle, crossNodes, loadCrossings, loadOrigins, getOrigins: () => origins };
 
   buildScopeSelect();
   map.fitBounds(scopeBounds());
