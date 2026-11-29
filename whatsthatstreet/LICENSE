@@ -1,3 +1,8 @@
+This MIT License applies to the source code of this project (HTML, CSS, JavaScript,
+scripts and configuration). The data files in data/ are licensed separately, see
+DATA-LICENSE.md: data/origin_texts.json contains texts from Wikipedia and is licensed
+under CC BY-SA 4.0.
+
 MIT License
 
 Copyright (c) 2026 Max Power

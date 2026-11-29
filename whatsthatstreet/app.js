@@ -227,12 +227,25 @@
   // ---------- Namensherkunft (wird erst beim ersten Bedarf geladen) ----------
   let origins = null;            // Straßenlabel -> [Namensgeber]; siehe scripts/build_origins.py
 
+  let originPages = [];          // Wikipedia-Seiten, aus denen die Herkunftstexte stammen (für die Quellenangabe)
+
+  // Quellen: Wikidata (origins.json, strukturiert, CC0) und Texte der Wikipedia-Straßenlisten
+  // (origin_texts.json, CC BY-SA 4.0). Wo Wikidata einen Namensgeber kennt, hat er Vorrang.
   async function loadOrigins() {
     if (origins) return true;
     try {
-      const res = await fetch('data/origins.json');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      origins = await res.json();
+      const [wikidata, texts] = await Promise.all([
+        fetch('data/origins.json').then((r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); }),
+        fetch('data/origin_texts.json').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      ]);
+      origins = wikidata;
+      if (texts) {
+        originPages = texts.pages;
+        for (const [label, e] of Object.entries(texts.streets)) {
+          if (origins[label]) continue;
+          origins[label] = [{ q: `t:${label}`, n: e.n || '', d: e.d || '', k: e.k, t: e.t, p: e.p }];
+        }
+      }
       return true;
     } catch (err) {
       console.error(err);
@@ -254,7 +267,7 @@
       if (!originPoolCache) {
         originPoolCache = {
           // "mit Straßenname" zeigt nur Beschreibungen, braucht also mindestens eine
-          origin: base.filter((s) => origins[s.label] && origins[s.label].some((n) => n.d)),
+          origin: base.filter((s) => origins[s.label] && origins[s.label].some((n) => askableByDesc(s, n))),
           originmap: base.filter((s) => origins[s.label]),
         };
       }
@@ -917,6 +930,37 @@
     return cap(n.d || '');
   }
 
+  // Name zur Anzeige: bei Texten aus der Wikipedia ohne Namensteil der ganze Text
+  const shownName = (n) => n.n || n.t || '';
+
+  // Ob die Beschreibung als Auswahloption taugt. Wikidata-Beschreibungen sind konkret; bei Wikipedia-Texten
+  // sind kurze wie "Maler" oder "Vorname" zu unbestimmt (viele Straßen hätten dieselbe).
+  function hasDesc(n) {
+    if (!n.t) return Boolean(n.d);
+    const d = n.d || '';
+    return d.length >= 12 && d.split(/\s+/).filter(Boolean).length >= 3;
+  }
+
+  // Verrät die Beschreibung die Antwort? Z. B. "Kurfürst von Brandenburg" beim Kurfürstendamm.
+  // Verglichen werden die ersten fünf Buchstaben aller längeren Wörter; allgemeine Wörter zählen nicht.
+  const GENERIC_WORDS = new Set([
+    'stadt', 'strasse', 'platz', 'gemeinde', 'ortsteil', 'region', 'deutscher', 'deutsche', 'preussischer',
+    'preussische', 'berlin', 'landkreis', 'brandenburg', 'sachsen', 'bayern', 'niedersachsen', 'schleswig',
+    'holstein', 'nordrhein', 'westfalen', 'thueringen', 'mecklenburg', 'vorpommern', 'rheinland', 'pfalz',
+    'hessen', 'baden', 'wuerttemberg', 'kreisstadt', 'grossstadt', 'ortschaft', 'dorf', 'fluss', 'bahnhof',
+  ]);
+  const plainWords = (s) => s.toLowerCase().replace(/ß/g, 'ss').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .split(/[^a-z]+/).filter((w) => w.length >= 5);
+
+  function leaksName(street, n) {
+    const own = plainWords(street.name.replace(/(straße|strasse|platz|weg|allee|damm|ufer|gasse|steig|chaussee|promenade|ring)$/i, ''));
+    const desc = plainWords(n.d || '').filter((w) => !GENERIC_WORDS.has(w));
+    return own.some((a) => desc.some((b) => a.slice(0, 5) === b.slice(0, 5)));
+  }
+
+  // Für "mit Straßenname": brauchbare Beschreibung, die die Antwort nicht verrät
+  const askableByDesc = (street, n) => hasDesc(n) && !leaksName(street, n);
+
   function wikiUrl(n) {
     return `https://de.wikipedia.org/wiki/${encodeURIComponent(n.w.replace(/ /g, '_'))}`;
   }
@@ -958,7 +1002,7 @@
       if (!s) continue;
       const d = Math.hypot(s.center[0] - street.center[0], (s.center[1] - street.center[1]) * scale);
       for (const n of arr) {
-        if (uniqueDesc && !n.d) continue; // ohne Beschreibung gäbe es nur den Namen als Option
+        if (uniqueDesc && !askableByDesc(street, n)) continue; // ohne brauchbare Beschreibung gäbe es nur den Namen; verratende wären irreführend
         if (n.k === target.k && !seen.has(n.q)) cands.push({ n, d, sameGender: target.k !== 'p' || n.g === target.g });
       }
     }
@@ -992,7 +1036,7 @@
     const list = origins[street.label];
     const named = state.originKind === 'name';
     state.originAnswers = list;
-    const askable = named ? list.filter((n) => n.d) : list; // "mit Straßenname": nur mit Beschreibung abfragen
+    const askable = named ? list.filter((n) => askableByDesc(street, n)) : list; // "mit Straßenname": nur brauchbare, nicht verratende Beschreibungen
     state.originTarget = askable[Math.floor(Math.random() * askable.length)];
     setKindToggle('origin');
     els.kindToggle.hidden = false;
@@ -1002,8 +1046,8 @@
 
     const options = [state.originTarget, ...namesakeDistractors(street, list, 3, named)];
     const describe = named
-      ? (n) => ({ key: n.q, title: namesakeSub(n) || n.n, sub: '' })
-      : (n) => ({ key: n.q, title: n.n, sub: namesakeSub(n) });
+      ? (n) => ({ key: n.q, title: namesakeSub(n) || shownName(n), sub: '' })
+      : (n) => ({ key: n.q, title: shownName(n), sub: n.n ? namesakeSub(n) : '' });
     renderOptionCards(options, describe, judgeOrigin);
 
     if (map.getZoom() < 13) {
@@ -1018,6 +1062,29 @@
     els.fact.innerHTML = '';
     namesakes.slice(0, 3).forEach((n) => {
       const p = document.createElement('p');
+      if (n.t) { // Text aus der Wikipedia-Straßenliste: mit Quellenangabe (CC BY-SA 4.0)
+        p.textContent = n.t;
+        els.fact.appendChild(p);
+        const page = originPages[n.p];
+        if (page) {
+          const src = document.createElement('p');
+          src.className = 'src';
+          const link = (href, text) => {
+            const a = document.createElement('a');
+            a.href = href;
+            a.target = '_blank';
+            a.rel = 'noopener';
+            a.textContent = text;
+            return a;
+          };
+          const title = encodeURIComponent(page.t.replace(/ /g, '_'));
+          src.append('Quelle: Wikipedia, ', link(`https://de.wikipedia.org/wiki/${title}`, page.t.replace(/^Liste der /, '')),
+            ' (', link(`https://de.wikipedia.org/w/index.php?title=${title}&action=history`, 'Autoren'), '), ',
+            link('https://creativecommons.org/licenses/by-sa/4.0/deed.de', 'CC BY-SA 4.0'), ', gekürzt');
+          els.fact.appendChild(src);
+        }
+        return;
+      }
       const strong = document.createElement('strong');
       strong.textContent = n.n;
       p.appendChild(strong);
@@ -1054,7 +1121,7 @@
     quizLayer.clearLayers();
     drawStreet(street, ok ? GOOD : BAD);
 
-    const names = answers.slice(0, 2).map((n) => n.n).join(' und ');
+    const names = answers.slice(0, 2).map((n) => shownName(n)).join(' und ');
     if (state.originKind === 'map') {
       setFeedback(ok ? `Richtig! Das ist die ${street.label}.` : `Leider nein, das ist die ${street.label}, benannt nach ${names}.`, ok ? 'good' : 'bad');
     } else {
