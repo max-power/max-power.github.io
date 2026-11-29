@@ -186,6 +186,8 @@ button { font: inherit; }
 @media (max-width: 520px) {
   .tabs { width: 100%; }
   .tabs { overflow-x: auto; }
+  .fact { padding: 8px 10px; font-size: 13px; }
+  .fact-body { max-height: 6.4em; overflow-y: auto; }
   .tabs button { flex: 1; padding: 6px 3px; font-size: 13px; }
   .prompt { font-size: 22px; }
   .stats { margin-left: 0; width: 100%; }

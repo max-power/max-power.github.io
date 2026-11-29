@@ -231,7 +231,7 @@
 
   // Quellen: Wikidata (origins.json, strukturiert, CC0) und Texte der Wikipedia-Straßenlisten
   // (origin_texts.json, CC BY-SA 4.0). Wo Wikidata einen Namensgeber kennt, hat er Vorrang.
-  async function loadOrigins() {
+  async function fetchOrigins() {
     if (origins) return true;
     try {
       const [wikidata, texts] = await Promise.all([
@@ -251,6 +251,13 @@
       console.error(err);
       return false;
     }
+  }
+
+  let originsPromise = null;
+  function loadOrigins() {
+    if (origins) return Promise.resolve(true);
+    if (!originsPromise) originsPromise = fetchOrigins().then((ok) => { if (!ok) originsPromise = null; return ok; });
+    return originsPromise;
   }
 
   // Straßen, die in einem Modus abgefragt werden können
@@ -566,6 +573,7 @@
     els.feedback.hidden = true;
     els.fact.hidden = true;
     els.promptSub.hidden = true;
+    els.shortToggle.closest('label').hidden = false;
     els.choices.classList.remove('stacked');
     els.next.hidden = true;
     quizLayer.clearLayers();
@@ -629,10 +637,11 @@
         if (other) msg += ` Dort liegt die ${other.label}.`;
       }
       setFeedback(msg, 'bad');
-      fitTo(L.latLngBounds(street.bounds.getSouthWest(), street.bounds.getNorthEast()).extend(e.latlng));
     }
     record(street, ok);
     finishQuestion();
+    const focus = ok ? street.bounds : L.latLngBounds(street.bounds.getSouthWest(), street.bounds.getNorthEast()).extend(e.latlng);
+    showOrigins([street], () => fitTo(focus));
   }
 
   // --- Gemeinsam für Benennen und Kreuzung ---
@@ -824,6 +833,7 @@
     }
     const closeOnScreen = best.px <= HIT_NODE_PX;
     const ok = closeOnScreen && best.metres <= HIT_NODE_M;
+    compactAnswerCard(null, null);
 
     quizLayer.clearLayers();
     drawStreet(a, ok ? GOOD : BAD);
@@ -841,10 +851,12 @@
           : `Daneben, ${fmtDist(best.metres)} von der Kreuzung entfernt.`,
         'bad',
       );
-      fitTo(L.latLngBounds([best.n.latlng, e.latlng]));
     }
     record(a, ok);
     finishQuestion();
+    const focus = L.latLngBounds(shared.map((n) => n.latlng));
+    if (!ok) focus.extend(e.latlng);
+    showOrigins([a, b], () => (ok ? ensureVisible(best.n.latlng) : fitTo(focus)));
   }
 
   function judgeChoice(opt, btn) {
@@ -857,10 +869,12 @@
       if (keys.has(b.dataset.key)) b.classList.add('good');
     });
     if (!ok) btn.classList.add('bad');
+    compactAnswerCard(keys, btn);
     revealAnswer(ok);
     setFeedback(ok ? 'Richtig!' : wrongText(), ok ? 'good' : 'bad');
     record(state.current, ok);
     finishQuestion();
+    showAnswerOrigins();
   }
 
   // Tipp-Vorschläge erst ab zwei Buchstaben (bei ~10.000 Straßen wäre eine volle Liste zu träge und verriete zu viel)
@@ -892,12 +906,14 @@
     const ok = exact || Boolean(near);
     els.typeInput.disabled = true;
     els.datalist.innerHTML = '';
+    compactAnswerCard(null, null);
     revealAnswer(ok);
     if (exact) setFeedback('Richtig!', 'good');
     else if (near) setFeedback(`Fast, richtig geschrieben: ${near.name}`, 'good');
     else setFeedback(wrongText(), 'bad');
     record(state.current, ok);
     finishQuestion();
+    showAnswerOrigins();
   });
 
   // Beschriftung und Auswahl des Umschalters je Modus (Kreuzung und Herkunft haben je zwei Fragearten)
@@ -1057,51 +1073,115 @@
     }
   }
 
-  // Info-Karte zum Namensgeber (Name, Beschreibung, Lebensdaten, Link zur Wikipedia)
-  function renderFact(namesakes) {
+  const extLink = (href, text) => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    a.textContent = text;
+    return a;
+  };
+
+  // Info-Karte zu Namensgebern. Jeder Block ist eine Straße (mit Titel) oder, im Herkunfts-Modus, nur die Namensgeber.
+  // Texte aus der Wikipedia bekommen am Ende eine gemeinsame Quellenzeile (CC BY-SA 4.0).
+  function renderFactBlocks(blocks, maxPerBlock = 3) {
     els.fact.innerHTML = '';
-    namesakes.slice(0, 3).forEach((n) => {
-      const p = document.createElement('p');
-      if (n.t) { // Text aus der Wikipedia-Straßenliste: mit Quellenangabe (CC BY-SA 4.0)
-        p.textContent = n.t;
-        els.fact.appendChild(p);
-        const page = originPages[n.p];
-        if (page) {
-          const src = document.createElement('p');
-          src.className = 'src';
-          const link = (href, text) => {
-            const a = document.createElement('a');
-            a.href = href;
-            a.target = '_blank';
-            a.rel = 'noopener';
-            a.textContent = text;
-            return a;
-          };
-          const title = encodeURIComponent(page.t.replace(/ /g, '_'));
-          src.append('Quelle: Wikipedia, ', link(`https://de.wikipedia.org/wiki/${title}`, page.t.replace(/^Liste der /, '')),
-            ' (', link(`https://de.wikipedia.org/w/index.php?title=${title}&action=history`, 'Autoren'), '), ',
-            link('https://creativecommons.org/licenses/by-sa/4.0/deed.de', 'CC BY-SA 4.0'), ', gekürzt');
-          els.fact.appendChild(src);
+    const body = document.createElement('div'); // auf kleinen Bildschirmen scrollbar; die Quellenzeile bleibt außerhalb
+    body.className = 'fact-body';
+    els.fact.appendChild(body);
+    const pageIdx = [];
+    blocks.forEach(({ title, namesakes }) => {
+      namesakes.slice(0, maxPerBlock).forEach((n, i) => {
+        const p = document.createElement('p');
+        if (title) {
+          const t = document.createElement('strong');
+          t.textContent = i === 0 ? `${title}: ` : '';
+          if (i === 0) p.appendChild(t);
         }
-        return;
-      }
-      const strong = document.createElement('strong');
-      strong.textContent = n.n;
-      p.appendChild(strong);
-      const sub = namesakeSub(n);
-      if (sub) p.append(` – ${sub}`);
-      if (n.w) {
-        p.append(' ');
-        const a = document.createElement('a');
-        a.href = wikiUrl(n);
-        a.target = '_blank';
-        a.rel = 'noopener';
-        a.textContent = 'Wikipedia ↗';
-        p.appendChild(a);
-      }
-      els.fact.appendChild(p);
+        if (n.t) {
+          p.append(n.t);
+          if (!pageIdx.includes(n.p)) pageIdx.push(n.p);
+        } else {
+          const name = document.createElement(title ? 'span' : 'strong');
+          name.textContent = n.n;
+          p.appendChild(name);
+          const sub = namesakeSub(n);
+          if (sub) p.append(` – ${sub}`);
+          if (n.w) p.append(' ', extLink(wikiUrl(n), 'Wikipedia ↗'));
+        }
+        body.appendChild(p);
+      });
     });
-    els.fact.hidden = !namesakes.length;
+    const pages = pageIdx.map((i) => originPages[i]).filter(Boolean);
+    if (pages.length) {
+      const src = document.createElement('p');
+      src.className = 'src';
+      src.append('Quelle: Wikipedia, ');
+      pages.forEach((page, i) => {
+        const title = encodeURIComponent(page.t.replace(/ /g, '_'));
+        if (i) src.append(', ');
+        src.append(extLink(`https://de.wikipedia.org/wiki/${title}`, page.t.replace(/^Liste der /, '')),
+          ' (', extLink(`https://de.wikipedia.org/w/index.php?title=${title}&action=history`, 'Autoren'), ')');
+      });
+      src.append(', ', extLink('https://creativecommons.org/licenses/by-sa/4.0/deed.de', 'CC BY-SA 4.0'), ', gekürzt');
+      els.fact.appendChild(src);
+    }
+    els.fact.hidden = !blocks.some((b) => b.namesakes.length);
+  }
+
+  // Info-Karte im Herkunfts-Modus: nur die Namensgeber der abgefragten Straße
+  function renderFact(namesakes) {
+    renderFactBlocks([{ namesakes }]);
+  }
+
+  // Hält einen Punkt im sichtbaren Bereich oberhalb der Card, ohne den Zoom zu ändern
+  function ensureVisible(latlng) {
+    const size = map.getSize();
+    const bottom = els.card.offsetHeight + 50;
+    const p = map.latLngToContainerPoint(latlng);
+    if (p.x >= 20 && p.x <= size.x - 20 && p.y >= 60 && p.y <= size.y - bottom) return;
+    map.fitBounds(L.latLngBounds([latlng, latlng]), {
+      maxZoom: map.getZoom(), paddingTopLeft: [40, 60], paddingBottomRight: [40, bottom],
+    });
+  }
+
+  // Herkunft der beteiligten Straßen als Zusatzzeile nach der Antwort (Finden, Benennen, Kreuzung).
+  // `view` bringt die Karte danach wieder in Ordnung, denn die Card wird dadurch höher.
+  function showOrigins(streets, view) {
+    const draw = () => {
+      const blocks = [...new Set(streets)]
+        .filter((s) => origins[s.label])
+        .map((s) => ({ title: s.label, namesakes: origins[s.label] }));
+      if (!blocks.length) { els.fact.hidden = true; return; }
+      renderFactBlocks(blocks, 2);
+      if (view) view();
+    };
+    if (origins) { draw(); return; }
+    if (view) view();
+    loadOrigins().then((ok) => { // noch nicht geladen: nachreichen, falls die Frage noch aktuell ist
+      if (ok && state.answered && state.current === streets[0]) draw();
+    });
+  }
+
+  // Nach der Antwort wird die Card durch Rückmeldung und Info-Karte höher: Umschalter und unbeteiligte
+  // Optionen ausblenden, damit die Karte sichtbar bleibt (beim nächsten Frage-Start erscheinen sie wieder).
+  function compactAnswerCard(keepKeys, chosen) {
+    els.kindToggle.hidden = true;
+    els.inputToggle.hidden = true;
+    els.shortToggle.closest('label').hidden = true;
+    if (keepKeys) {
+      els.choices.querySelectorAll('button').forEach((b) => { b.hidden = !keepKeys.has(b.dataset.key) && b !== chosen; });
+    }
+  }
+
+  // Nach einer Antwort in Benennen oder Kreuzung (Auswahl oder getippt)
+  function showAnswerOrigins() {
+    const street = state.current;
+    if (state.mode === 'cross') {
+      showOrigins([street, ...state.node.others.slice(0, 2)], () => ensureVisible(state.node.latlng));
+    } else {
+      showOrigins([street], () => fitTo(street.bounds));
+    }
   }
 
   function judgeOrigin(opt, btn) {
@@ -1116,7 +1196,7 @@
     });
     if (!ok) btn.classList.add('bad');
     // Nach der Antwort nur die richtige (und die gewählte) Option stehen lassen: so bleibt mehr Karte sichtbar
-    els.choices.querySelectorAll('button').forEach((b) => { b.hidden = !keys.has(b.dataset.key) && b !== btn; });
+    compactAnswerCard(keys, btn);
 
     quizLayer.clearLayers();
     drawStreet(street, ok ? GOOD : BAD);
@@ -1214,6 +1294,8 @@
     } else {
       map.removeLayer(progressLayer);
       nextQuestion();
+      // Herkunftsdaten im Hintergrund holen: Finden, Benennen und Kreuzung zeigen sie nach der Antwort
+      if (mode !== 'origin') loadOrigins();
     }
   }
 
