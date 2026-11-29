@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Whats that Street</title>
+  <meta name="description" content="Lerne die Straßennamen Berlins: finde Straßen auf der Karte oder benenne markierte Straßen.">
+  <meta name="theme-color" content="#ffffff">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Whats that Street">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Whats that <span>Street</span></div>
+    <nav class="tabs" role="tablist" aria-label="Modus">
+      <button role="tab" data-mode="find" aria-selected="true">Finden</button>
+      <button role="tab" data-mode="name" aria-selected="false">Benennen</button>
+      <button role="tab" data-mode="cross" aria-selected="false">Kreuzung</button>
+      <button role="tab" data-mode="progress" aria-selected="false">Fortschritt</button>
+    </nav>
+    <label class="scope">
+      <span>Gebiet</span>
+      <select id="scope" aria-label="Gebiet wählen"></select>
+    </label>
+    <div class="stats" id="stats" aria-live="polite"></div>
+  </header>
+
+  <main class="stage">
+    <div id="map" aria-label="Karte von Berlin ohne Straßennamen"></div>
+
+    <section class="card" id="card">
+      <div id="quiz">
+        <p class="eyebrow" id="eyebrow"></p>
+        <h1 class="prompt" id="prompt"></h1>
+
+        <div class="segmented" id="kind-toggle" hidden>
+          <button data-kind="name" aria-pressed="true">Welche Straße?</button>
+          <button data-kind="where" aria-pressed="false">Wo?</button>
+        </div>
+
+        <div class="segmented" id="input-toggle" hidden>
+          <button data-input="choice" aria-pressed="true">Auswahl</button>
+          <button data-input="type" aria-pressed="false">Tippen</button>
+        </div>
+
+        <div id="choices" class="choices" hidden></div>
+
+        <form id="type-form" class="type-form" hidden autocomplete="off">
+          <input id="type-input" list="street-list" placeholder="Straßenname eingeben …"
+                 autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Straßenname">
+          <datalist id="street-list"></datalist>
+          <button type="submit" class="primary">Prüfen</button>
+        </form>
+
+        <p class="feedback" id="feedback" aria-live="polite" hidden></p>
+        <button class="primary wide" id="next" hidden>Weiter</button>
+
+        <label class="option"><input type="checkbox" id="short-toggle"> Auch sehr kurze Straßen (unter 150 m)</label>
+      </div>
+
+      <div id="progress-view" hidden>
+        <p class="eyebrow">Dein Lernstand</p>
+        <h1 class="prompt" id="progress-title"></h1>
+        <ul class="legend">
+          <li><i style="background:#8a8f98"></i>Noch nicht geübt</li>
+          <li><i style="background:#e4572e"></i>Schwierig</li>
+          <li><i style="background:#f2a33a"></i>Wird besser</li>
+          <li><i style="background:#2e9e5b"></i>Sitzt</li>
+        </ul>
+        <p class="hint">Die Farbe mittelt die Modi (Finden, Benennen, Kreuzung), in denen du die Straße schon geübt hast.</p>
+        <button class="ghost" id="reset">Fortschritt zurücksetzen</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+  <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.2/leaflet-maplibre-gl.js"></script>
+  <script src="app.js"></script>
+  <script>
+    // Service-Worker: macht die App installierbar und offline startfähig (siehe sw.js)
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Service-Worker:', err));
+      });
+    }
+  </script>
+</body>
+</html>
