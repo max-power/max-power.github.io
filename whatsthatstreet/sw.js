@@ -32,6 +32,7 @@ const SHELL = [
 // Nice-to-have: bei Fehlschlag (z. B. CDN nicht erreichbar) bricht die Installation nicht ab
 const OPTIONAL = [
   'data/crossings.json',
+  'data/origins.json',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css',
   'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js',
   'https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css',

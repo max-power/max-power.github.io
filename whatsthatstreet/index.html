@@ -25,6 +25,7 @@
       <button role="tab" data-mode="find" aria-selected="true">Finden</button>
       <button role="tab" data-mode="name" aria-selected="false">Benennen</button>
       <button role="tab" data-mode="cross" aria-selected="false">Kreuzung</button>
+      <button role="tab" data-mode="origin" aria-selected="false">Herkunft</button>
       <button role="tab" data-mode="progress" aria-selected="false">Fortschritt</button>
     </nav>
     <label class="scope">
@@ -41,6 +42,7 @@
       <div id="quiz">
         <p class="eyebrow" id="eyebrow"></p>
         <h1 class="prompt" id="prompt"></h1>
+        <p class="prompt-sub" id="prompt-sub" hidden></p>
 
         <div class="segmented" id="kind-toggle" hidden>
           <button data-kind="name" aria-pressed="true">Welche Straße?</button>
@@ -62,6 +64,7 @@
         </form>
 
         <p class="feedback" id="feedback" aria-live="polite" hidden></p>
+        <div class="fact" id="fact" hidden></div>
         <button class="primary wide" id="next" hidden>Weiter</button>
 
         <label class="option"><input type="checkbox" id="short-toggle"> Auch sehr kurze Straßen (unter 150 m)</label>
@@ -70,6 +73,7 @@
       <div id="progress-view" hidden>
         <p class="eyebrow">Dein Lernstand</p>
         <h1 class="prompt" id="progress-title"></h1>
+        <ul class="mode-list" id="progress-modes"></ul>
         <ul class="legend">
           <li><i style="background:#8a8f98"></i>Noch nicht geübt</li>
           <li><i style="background:#e4572e"></i>Schwierig</li>

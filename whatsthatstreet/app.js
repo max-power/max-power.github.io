@@ -28,6 +28,9 @@
     prompt: $('#prompt'),
     inputToggle: $('#input-toggle'),
     kindToggle: $('#kind-toggle'),
+    promptSub: $('#prompt-sub'),
+    fact: $('#fact'),
+    progressModes: $('#progress-modes'),
     choices: $('#choices'),
     typeForm: $('#type-form'),
     typeInput: $('#type-input'),
@@ -99,6 +102,20 @@
   const uniqueNames = [...new Map(STREETS.map((s) => [s.name, s.norm]))]
     .sort((a, b) => a[0].localeCompare(b[0], 'de'));
 
+  const streetByLabel = new Map(STREETS.map((s) => [s.label, s]));
+
+  // Lernstand je Modus (Schlüssel) und Anzeigename in der Fortschrittsansicht
+  const LEARN_MODES = [
+    ['find', 'Finden'],
+    ['name', 'Benennen'],
+    ['cross', 'Kreuzung: Welche Straße?'],
+    ['where', 'Kreuzung: Wo?'],
+    ['origin', 'Herkunft: mit Straßenname'],
+    ['originmap', 'Herkunft: auf der Karte'],
+  ];
+  const LEARN_KEYS = LEARN_MODES.map(([k]) => k);
+  const emptyProgress = () => Object.fromEntries(LEARN_KEYS.map((k) => [k, {}]));
+
   // ---------- Zustand ----------
   const state = {
     mode: 'find',          // 'find' | 'name' | 'cross' | 'progress'
@@ -106,6 +123,9 @@
     node: null,            // aktuelle Kreuzung im Modus 'cross': { latlng, others }
     crossKind: 'name',     // 'name' = Welche Straße kreuzt? | 'where' = Wo kreuzen sich A und B?
     target: null,          // 'where': die zweite Straße B
+    originKind: 'name',    // 'name' = Straßenname steht da | 'map' = Straße nur markiert
+    originTarget: null,    // der abgefragte Namensgeber
+    originAnswers: null,   // alle Namensgeber der Straße (jeder zählt als richtig)
     recentNodes: [],
     includeShort: false,
     scope: DEFAULT_SCOPE,
@@ -119,7 +139,9 @@
 
   // Schlüssel des Lernstands: Der Kreuzungs-Modus hat zwei Varianten mit eigenem Stand
   function activeKey() {
-    return state.mode === 'cross' && state.crossKind === 'where' ? 'where' : state.mode;
+    if (state.mode === 'cross' && state.crossKind === 'where') return 'where';
+    if (state.mode === 'origin' && state.originKind === 'map') return 'originmap';
+    return state.mode;
   }
 
   function loadProgress() {
@@ -128,13 +150,13 @@
       if (raw) {
         const p = JSON.parse(raw);
         if (p && p.find && p.name) {
-          p.cross = p.cross || {}; // älterer Stand ohne Kreuzungs-Modus
-          p.where = p.where || {};
+          // ältere Stände kennen neuere Modi noch nicht
+          LEARN_KEYS.forEach((k) => { p[k] = p[k] || {}; });
           return p;
         }
       }
     } catch (e) { /* localStorage kann fehlen oder gesperrt sein */ }
-    return { find: {}, name: {}, cross: {}, where: {} };
+    return emptyProgress();
   }
 
   function saveProgress() {
@@ -162,6 +184,7 @@
 
   let poolCache = null;
   let crossPoolCache = null;
+  let originPoolCache = null;
   let scopeBoundsCache = null;
 
   function pool() {
@@ -169,6 +192,7 @@
       poolCache = STREETS.filter((s) => (state.includeShort || s.len >= MIN_LEN) && inScope(s, state.scope));
       scopeBoundsCache = null;
       crossPoolCache = null;
+      originPoolCache = null;
     }
     return poolCache;
   }
@@ -200,13 +224,37 @@
     return out;
   }
 
-  // Straßen, die in einem Modus abgefragt werden können (Kreuzung: nur Straßen mit mindestens einer Kreuzung)
+  // ---------- Namensherkunft (wird erst beim ersten Bedarf geladen) ----------
+  let origins = null;            // Straßenlabel -> [Namensgeber]; siehe scripts/build_origins.py
+
+  async function loadOrigins() {
+    if (origins) return true;
+    try {
+      const res = await fetch('data/origins.json');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      origins = await res.json();
+      return true;
+    } catch (err) {
+      console.error(err);
+      return false;
+    }
+  }
+
+  // Straßen, die in einem Modus abgefragt werden können
+  // (Kreuzung: mit mindestens einer Kreuzung, Herkunft: mit bekanntem Namensgeber)
   function poolFor(mode) {
     const base = pool();
-    if (mode !== 'cross' && mode !== 'where') return base;
-    if (!crossings) return [];
-    if (!crossPoolCache) crossPoolCache = base.filter((s) => crossNodes(s).length > 0);
-    return crossPoolCache;
+    if (mode === 'cross' || mode === 'where') {
+      if (!crossings) return [];
+      if (!crossPoolCache) crossPoolCache = base.filter((s) => crossNodes(s).length > 0);
+      return crossPoolCache;
+    }
+    if (mode === 'origin' || mode === 'originmap') {
+      if (!origins) return [];
+      if (!originPoolCache) originPoolCache = base.filter((s) => origins[s.label]);
+      return originPoolCache;
+    }
+    return base;
   }
 
   function scopeBounds() {
@@ -497,6 +545,9 @@
   function nextQuestion() {
     state.answered = false;
     els.feedback.hidden = true;
+    els.fact.hidden = true;
+    els.promptSub.hidden = true;
+    els.choices.classList.remove('stacked');
     els.next.hidden = true;
     quizLayer.clearLayers();
     if (!poolFor(state.mode).length) {
@@ -514,7 +565,8 @@
     else if (state.mode === 'cross') {
       if (state.crossKind === 'where') startWhere(state.current);
       else startCross(state.current);
-    } else startName(state.current);
+    } else if (state.mode === 'origin') startOrigin(state.current);
+    else startName(state.current);
   }
 
   // --- Modus: Finden ---
@@ -711,6 +763,7 @@
   function startCross(street, reuse = false) {
     if (!reuse) state.node = chooseNode(street);
     const node = state.node;
+    setKindToggle('cross');
     els.kindToggle.hidden = false;
     els.eyebrow.textContent = 'Kreuzung';
     els.prompt.textContent = `Welche Straße kreuzt die ${street.label} an der Markierung?`;
@@ -728,6 +781,7 @@
   function startWhere(street) {
     state.node = chooseNode(street);
     state.target = state.node.others[Math.floor(Math.random() * state.node.others.length)];
+    setKindToggle('cross');
     els.kindToggle.hidden = false;
     els.inputToggle.hidden = true;
     els.choices.hidden = true;
@@ -827,13 +881,193 @@
     finishQuestion();
   });
 
+  // Beschriftung und Auswahl des Umschalters je Modus (Kreuzung und Herkunft haben je zwei Fragearten)
+  function setKindToggle(mode) {
+    const opts = mode === 'origin'
+      ? [['name', 'Mit Straßenname'], ['map', 'Auf der Karte']]
+      : [['name', 'Welche Straße?'], ['where', 'Wo?']];
+    const current = mode === 'origin' ? state.originKind : state.crossKind;
+    els.kindToggle.querySelectorAll('button').forEach((b, i) => {
+      b.dataset.kind = opts[i][0];
+      b.textContent = opts[i][1];
+      b.setAttribute('aria-pressed', String(opts[i][0] === current));
+    });
+  }
+
+  // --- Modus: Herkunft ---
+  const cap =(s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+  function lifespan(n) {
+    if (n.k !== 'p') return '';
+    if (n.b && n.e) return `${n.b}–${n.e}`;
+    if (n.b) return `* ${n.b}`;
+    return n.e ? `† ${n.e}` : '';
+  }
+
+  // Kurzbeschreibung mit Lebensdaten (die Wikidata-Beschreibung nennt sie manchmal schon)
+  function namesakeSub(n) {
+    const years = lifespan(n);
+    if (years && !/\d{4}/.test(n.d || '')) return n.d ? `${cap(n.d)} (${years})` : years;
+    return cap(n.d || '');
+  }
+
+  function wikiUrl(n) {
+    return `https://de.wikipedia.org/wiki/${encodeURIComponent(n.w.replace(/ /g, '_'))}`;
+  }
+
+  // Auswahlkarten mit Titel und Untertitel (Herkunft)
+  function renderOptionCards(options, describe, onPick) {
+    els.inputToggle.hidden = true;
+    els.typeForm.hidden = true;
+    els.choices.hidden = false;
+    els.choices.classList.add('stacked');
+    els.choices.innerHTML = '';
+    shuffled(options).forEach((opt) => {
+      const { key, title, sub } = describe(opt);
+      const btn = document.createElement('button');
+      btn.dataset.key = key;
+      const strong = document.createElement('strong');
+      strong.textContent = title;
+      btn.appendChild(strong);
+      if (sub) {
+        const small = document.createElement('small');
+        small.textContent = sub;
+        btn.appendChild(small);
+      }
+      btn.addEventListener('click', () => onPick(opt, btn));
+      els.choices.appendChild(btn);
+    });
+  }
+
+  // Falschantworten: Namensgeber gleicher Art (Person, Ort, anderes) von Straßen in der Nähe,
+  // bei Personen möglichst gleichen Geschlechts. uniqueDesc: keine zwei Optionen mit gleicher Beschreibung.
+  function namesakeDistractors(street, list, count, uniqueDesc) {
+    const target = list[0];
+    const seen = new Set(list.map((n) => n.q));
+    const usedDesc = new Set(list.map((n) => descKey(n)));
+    const scale = Math.cos((street.center[0] * Math.PI) / 180);
+    const cands = [];
+    for (const [label, arr] of Object.entries(origins)) {
+      const s = streetByLabel.get(label);
+      if (!s) continue;
+      const d = Math.hypot(s.center[0] - street.center[0], (s.center[1] - street.center[1]) * scale);
+      for (const n of arr) {
+        if (n.k === target.k && !seen.has(n.q)) cands.push({ n, d, sameGender: target.k !== 'p' || n.g === target.g });
+      }
+    }
+    cands.sort((a, b) => a.d - b.d);
+    const picked = [];
+    const take = (filter) => {
+      let looked = 0;
+      for (const c of cands) {
+        if (looked++ >= count * 40) break; // nur aus den nächsten Kandidaten ziehen
+        if (seen.has(c.n.q) || !filter(c)) continue;
+        if (uniqueDesc && usedDesc.has(descKey(c.n))) continue;
+        seen.add(c.n.q);
+        usedDesc.add(descKey(c.n));
+        picked.push(c.n);
+      }
+    };
+    take((c) => c.sameGender);
+    if (picked.length < count * 3) take(() => true);
+    return shuffled(picked.slice(0, count * 4)).slice(0, count);
+  }
+
+  function descKey(n) {
+    return (namesakeSub(n) || n.n).toLowerCase();
+  }
+
+  // Zwei Fragearten:
+  //  name: der Straßenname steht da, die Optionen zeigen nur Beschreibungen (der Name des Namensgebers
+  //        würde sonst oft die Antwort verraten, z. B. bei "Agnes-Wabnitz-Straße")
+  //  map:  die Straße ist nur markiert, die Optionen zeigen Name und Beschreibung
+  function startOrigin(street) {
+    const list = origins[street.label];
+    state.originAnswers = list;
+    state.originTarget = list[Math.floor(Math.random() * list.length)];
+    setKindToggle('origin');
+    els.kindToggle.hidden = false;
+    els.eyebrow.textContent = 'Namensherkunft';
+    const named = state.originKind === 'name';
+    els.prompt.textContent = named ? `Wonach ist die ${street.label} benannt?` : 'Wonach ist die markierte Straße benannt?';
+    drawStreet(street, ACCENT);
+
+    const options = [state.originTarget, ...namesakeDistractors(street, list, 3, named)];
+    const describe = named
+      ? (n) => ({ key: n.q, title: namesakeSub(n) || n.n, sub: '' })
+      : (n) => ({ key: n.q, title: n.n, sub: namesakeSub(n) });
+    renderOptionCards(options, describe, judgeOrigin);
+
+    if (map.getZoom() < 13) {
+      map.fitBounds(street.bounds, { maxZoom: 16, paddingTopLeft: [40, 60], paddingBottomRight: [40, els.card.offsetHeight + 50] });
+    } else {
+      fitTo(street.bounds);
+    }
+  }
+
+  // Info-Karte zum Namensgeber (Name, Beschreibung, Lebensdaten, Link zur Wikipedia)
+  function renderFact(namesakes) {
+    els.fact.innerHTML = '';
+    namesakes.slice(0, 3).forEach((n) => {
+      const p = document.createElement('p');
+      const strong = document.createElement('strong');
+      strong.textContent = n.n;
+      p.appendChild(strong);
+      const sub = namesakeSub(n);
+      if (sub) p.append(` – ${sub}`);
+      if (n.w) {
+        p.append(' ');
+        const a = document.createElement('a');
+        a.href = wikiUrl(n);
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.textContent = 'Wikipedia ↗';
+        p.appendChild(a);
+      }
+      els.fact.appendChild(p);
+    });
+    els.fact.hidden = !namesakes.length;
+  }
+
+  function judgeOrigin(opt, btn) {
+    if (state.answered) return;
+    const street = state.current;
+    const answers = state.originAnswers;
+    const ok = answers.some((n) => n.q === opt.q);
+    const keys = new Set(answers.map((n) => n.q));
+    els.choices.querySelectorAll('button').forEach((b) => {
+      b.disabled = true;
+      if (keys.has(b.dataset.key)) b.classList.add('good');
+    });
+    if (!ok) btn.classList.add('bad');
+    // Nach der Antwort nur die richtige (und die gewählte) Option stehen lassen: so bleibt mehr Karte sichtbar
+    els.choices.querySelectorAll('button').forEach((b) => { b.hidden = !keys.has(b.dataset.key) && b !== btn; });
+
+    quizLayer.clearLayers();
+    drawStreet(street, ok ? GOOD : BAD);
+
+    const names = answers.slice(0, 2).map((n) => n.n).join(' und ');
+    if (state.originKind === 'map') {
+      setFeedback(ok ? `Richtig! Das ist die ${street.label}.` : `Leider nein, das ist die ${street.label}, benannt nach ${names}.`, ok ? 'good' : 'bad');
+    } else {
+      setFeedback(ok ? 'Richtig!' : `Leider nein, die ${street.label} ist nach ${names} benannt.`, ok ? 'good' : 'bad');
+    }
+    renderFact(answers);
+    record(street, ok);
+    finishQuestion();
+    fitTo(street.bounds); // die Card ist jetzt höher: Straße sicher im sichtbaren Bereich halten
+  }
+
   // --- Modus: Fortschritt ---
+  // Mittlere Leitner-Box über die Modi, in denen die Straße schon geübt wurde (null = noch nie geübt)
+  function streetScore(street) {
+    const boxes = LEARN_KEYS.map((k) => progress[k][street.label]).filter(Boolean).map((p) => p.box);
+    return boxes.length ? boxes.reduce((a, b) => a + b, 0) / boxes.length : null;
+  }
+
   function progressColor(street) {
-    const entries = ['find', 'name', 'cross', 'where'].map((m) => progress[m][street.label]);
-    if (!entries.some(Boolean)) return '#8a8f98';
-    // Mittel nur über die Modi, in denen die Straße schon geübt wurde
-    const boxes = entries.filter(Boolean).map((p) => p.box);
-    const avg = boxes.reduce((a, b) => a + b, 0) / boxes.length;
+    const avg = streetScore(street);
+    if (avg === null) return '#8a8f98';
     if (avg < 1) return '#e4572e';
     if (avg < MASTERED_BOX) return '#f2a33a';
     return '#2e9e5b';
@@ -856,10 +1090,16 @@
       line.addTo(progressLayer);
     });
     progressLayer.addTo(map);
-    const total = streets.length;
-    els.progressTitle.textContent = `Finden ${masteredCount('find')}/${total} · Benennen ${masteredCount('name')}/${total} · `
-      + `Kreuzung ${masteredCount('cross')}/${poolFor('cross').length} · `
-      + `Kreuzungsort ${masteredCount('where')}/${poolFor('where').length}`;
+    const secure = streets.filter((s) => (streetScore(s) ?? -1) >= MASTERED_BOX).length;
+    els.progressTitle.textContent = `${secure} von ${streets.length} Straßen sicher`;
+    els.progressModes.innerHTML = '';
+    LEARN_MODES.forEach(([key, label]) => {
+      const li = document.createElement('li');
+      const b = document.createElement('b');
+      b.textContent = `${masteredCount(key)}/${poolFor(key).length}`;
+      li.append(label, b);
+      els.progressModes.appendChild(li);
+    });
     resetView();
   }
 
@@ -872,18 +1112,24 @@
     els.quiz.hidden = isProgress;
     els.progressView.hidden = !isProgress;
 
-    // Die Kreuzungsdaten (1 MB) werden erst geladen, wenn sie gebraucht werden
-    if ((mode === 'cross' || isProgress) && !crossings) {
+    // Kreuzungs- und Herkunftsdaten werden erst geladen, wenn sie gebraucht werden
+    const needCross = (mode === 'cross' || isProgress) && !crossings;
+    const needOrigins = (mode === 'origin' || isProgress) && !origins;
+    if (needCross || needOrigins) {
       if (!isProgress) {
         quizLayer.clearLayers();
         els.eyebrow.textContent = '';
-        els.prompt.textContent = 'Lade Kreuzungen …';
-        [els.choices, els.typeForm, els.inputToggle, els.feedback, els.next].forEach((el) => { el.hidden = true; });
+        els.prompt.textContent = mode === 'origin' ? 'Lade Namensherkunft …' : 'Lade Kreuzungen …';
+        [els.choices, els.typeForm, els.inputToggle, els.kindToggle, els.feedback, els.fact, els.promptSub, els.next]
+          .forEach((el) => { el.hidden = true; });
       }
-      const loaded = await loadCrossings();
+      const [crossOk, originsOk] = await Promise.all([
+        needCross ? loadCrossings() : true,
+        needOrigins ? loadOrigins() : true,
+      ]);
       if (state.mode !== mode) return; // inzwischen wurde ein anderer Modus gewählt
-      if (!loaded && !isProgress) {
-        els.prompt.textContent = 'Kreuzungsdaten konnten nicht geladen werden.';
+      if (!isProgress && !(crossOk && originsOk)) {
+        els.prompt.textContent = 'Die Daten für diesen Modus konnten nicht geladen werden.';
         return;
       }
     }
@@ -927,10 +1173,10 @@
 
   els.kindToggle.querySelectorAll('button').forEach((b) => {
     b.addEventListener('click', () => {
-      if (state.crossKind === b.dataset.kind) return;
-      state.crossKind = b.dataset.kind;
-      els.kindToggle.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-      if (state.mode === 'cross') {
+      const field = state.mode === 'origin' ? 'originKind' : 'crossKind';
+      if (state[field] === b.dataset.kind) return;
+      state[field] = b.dataset.kind;
+      if (state.mode === 'cross' || state.mode === 'origin') {
         nextQuestion();
         renderStats();
       }
@@ -945,7 +1191,7 @@
 
   els.reset.addEventListener('click', () => {
     if (!window.confirm('Gesamten Lernfortschritt wirklich zurücksetzen?')) return;
-    progress = { find: {}, name: {}, cross: {}, where: {} };
+    progress = emptyProgress();
     state.session = { right: 0, total: 0, streak: 0 };
     saveProgress();
     renderStats();
@@ -953,7 +1199,7 @@
   });
 
   // Nur zum Testen: mit ?debug in der URL sind Karte und Zustand von außen erreichbar
-  if (new URLSearchParams(location.search).has('debug')) window.__wts = { map, state, STREETS, crossNodes, loadCrossings };
+  if (new URLSearchParams(location.search).has('debug')) window.__wts = { map, state, STREETS, crossNodes, loadCrossings, loadOrigins, getOrigins: () => origins };
 
   buildScopeSelect();
   map.fitBounds(scopeBounds());
